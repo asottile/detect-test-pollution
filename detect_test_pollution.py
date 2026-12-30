@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import math
 import os.path
@@ -107,6 +106,10 @@ def _common_testpath(testids: list[str]) -> str:
         return os.path.commonpath(paths) or '.'
 
 
+class IncompleteTestRun(Exception):
+    pass
+
+
 def _passed_with_testlist(path: str, test: str, testids: list[str]) -> bool:
     with tempfile.TemporaryDirectory() as tmpdir:
         testids_filename = os.path.join(tmpdir, 'testids.txt')
@@ -117,7 +120,7 @@ def _passed_with_testlist(path: str, test: str, testids: list[str]) -> bool:
 
         results_json = os.path.join(tmpdir, 'results.json')
 
-        with contextlib.suppress(subprocess.CalledProcessError):
+        try:
             _run_pytest(
                 path,
                 # use `=` to avoid pytest's basedir detection
@@ -125,10 +128,22 @@ def _passed_with_testlist(path: str, test: str, testids: list[str]) -> bool:
                 f'{RESULTS_OUTPUT_OPTION}={results_json}',
             )
 
-        with open(results_json) as f:
-            contents = json.load(f)
+        except subprocess.CalledProcessError as e:
+            if e.returncode != pytest.ExitCode.TESTS_FAILED:
+                cmd = shlex.join((sys.executable, '-m', 'pytest', path))
+                raise IncompleteTestRun(
+                    f'pytest exited with status {e.returncode}; '
+                    f'run {cmd} directly for details',
+                ) from e
 
-        return contents[test]
+        try:
+            with open(results_json) as f:
+                contents = json.load(f)
+            return contents[test]
+        except (FileNotFoundError, KeyError) as e:
+            raise IncompleteTestRun(
+                f'pytest did not report a result for {test}',
+            ) from e
 
 
 def _format_cmd(
@@ -288,7 +303,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fuzz:
         return _fuzz(testpath, testids, args.tests, args.testids_file)
     else:
-        return _bisect(testpath, args.failing_test, testids)
+        try:
+            return _bisect(testpath, args.failing_test, testids)
+        except IncompleteTestRun as e:
+            print(f'-> {e}')
+            return 1
 
 
 if __name__ == '__main__':

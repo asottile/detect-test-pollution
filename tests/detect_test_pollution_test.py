@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 
 import pytest
 
@@ -361,3 +363,48 @@ run 2...
 -> found failing test!
 try `detect-test-pollution --failing-test t.py::test_k --tests {f}`!
 '''
+
+
+def test_integration_collection_error(tmpdir, capsys):
+    tmpdir.join('t.py').write(
+        'from unknown import Unknown\ndef test(): pass\n',
+    )
+    testlist = tmpdir.join('testids')
+    testlist.write('t.py::test\n')
+
+    with tmpdir.as_cwd():
+        ret = main((
+            '--testids-file', str(testlist), '--failing-test', 't.py::test',
+        ))
+    assert ret == 1
+    out, _ = capsys.readouterr()
+    assert '-> pytest exited with status ' in out
+    cmd = shlex.join((sys.executable, '-m', 'pytest', 't.py'))
+    assert f'run {cmd} directly for details' in out
+    assert 'polluting test is:' not in out
+
+
+def test_integration_skipped_test(tmpdir, capsys):
+    tmpdir.join('t.py').write(
+        'import pytest\n@pytest.mark.skip\ndef test(): pass\n',
+    )
+    testlist = tmpdir.join('testids')
+    testlist.write('t.py::test\n')
+
+    with tmpdir.as_cwd():
+        ret = main((
+            '--testids-file', str(testlist), '--failing-test', 't.py::test',
+        ))
+    assert ret == 1
+    out, _ = capsys.readouterr()
+    assert '-> pytest did not report a result for t.py::test' in out
+    assert 'polluting test is:' not in out
+
+
+def test_passed_with_testlist_missing_results(monkeypatch):
+    monkeypatch.setattr(detect_test_pollution, '_run_pytest', lambda *a: None)
+    with pytest.raises(
+            detect_test_pollution.IncompleteTestRun,
+            match='pytest did not report a result for t.py::test',
+    ):
+        _passed_with_testlist('t.py', 't.py::test', [])
