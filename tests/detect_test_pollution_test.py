@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+from unittest import mock
 
 import pytest
 
@@ -10,6 +13,7 @@ from detect_test_pollution import _discover_tests
 from detect_test_pollution import _format_cmd
 from detect_test_pollution import _parse_testids_file
 from detect_test_pollution import _passed_with_testlist
+from detect_test_pollution import _run_pytest
 from detect_test_pollution import main
 
 
@@ -164,6 +168,34 @@ def test_passed_with_testlist_passing(tmp_path):
     f = tmp_path.joinpath('t.py')
     f.write_text('def test1(): pass\ndef test2(): pass\n')
     assert _passed_with_testlist(f, 't.py::test2', ['t.py::test1']) is True
+
+
+@pytest.mark.parametrize(
+    ('verbose', 'expected_stdout'),
+    (
+        (False, subprocess.DEVNULL),
+        (True, None),
+    ),
+)
+def test_run_pytest_output(monkeypatch, verbose, expected_stdout):
+    check_call = mock.Mock()
+    monkeypatch.setattr(
+        detect_test_pollution.subprocess,
+        'check_call',
+        check_call,
+    )
+
+    _run_pytest('t.py', verbose=verbose)
+
+    check_call.assert_called_once_with(
+        (
+            sys.executable,
+            '-mpytest',
+            *detect_test_pollution.PYTEST_OPTIONS,
+            't.py',
+        ),
+        stdout=expected_stdout,
+    )
 
 
 def test_format_cmd_with_tests():
@@ -361,3 +393,107 @@ run 2...
 -> found failing test!
 try `detect-test-pollution --failing-test t.py::test_k --tests {f}`!
 '''
+
+
+def test_integration_default_hides_test_output(tmpdir, capfd):
+    f = tmpdir.join('t.py')
+    f.write(
+        'def test1():\n'
+        '    print("test output marker")\n'
+        '    assert False\n',
+    )
+
+    with tmpdir.as_cwd():
+        ret = main(('--tests', str(f), '--failing-test', 't.py::test1'))
+    assert ret == 1
+
+    out, _ = capfd.readouterr()
+    assert 'test output marker' not in out
+    assert '-> test failed! (output printed above)' in out
+
+
+def test_integration_verbose_shows_test_output(tmpdir, capfd):
+    f = tmpdir.join('t.py')
+    f.write(
+        'def test1():\n'
+        '    print("test output marker")\n'
+        '    assert False\n',
+    )
+
+    with tmpdir.as_cwd():
+        ret = main((
+            '--verbose',
+            '--tests', str(f),
+            '--failing-test', 't.py::test1',
+        ))
+    assert ret == 1
+
+    out, _ = capfd.readouterr()
+    assert 'test output marker' in out
+    assert '-> test failed! (output printed above)' in out
+
+
+def test_integration_verbose_finds_pollution(tmpdir, capfd):
+    src = '''\
+k = 1
+
+def test_other():
+    pass
+
+def test_other2():
+    pass
+
+def test_k():
+    print("test output marker")
+    assert k == 1
+
+def test_k2():
+    global k
+    k = 2
+    assert k == 2
+'''
+    f = tmpdir.join('t.py')
+    f.write(src)
+
+    with tmpdir.as_cwd():
+        ret = main((
+            '--verbose',
+            '--tests', str(f),
+            '--failing-test', 't.py::test_k',
+        ))
+    assert ret == 0
+
+    out, _ = capfd.readouterr()
+    assert 'test output marker' in out
+    assert '-> the polluting test is: t.py::test_k2' in out
+
+
+def test_integration_fuzz_verbose(tmpdir, capfd):
+    src = '''\
+k = 1
+
+def test_other():
+    pass
+
+def test_other2():
+    pass
+
+def test_k():
+    print("test output marker")
+    assert k == 1
+
+def test_k2():
+    global k
+    k = 2
+    assert k == 2
+'''
+    f = tmpdir.join('t.py')
+    f.write(src)
+
+    with tmpdir.as_cwd():
+        ret = main(('--fuzz', '--tests', str(f), '--verbose'))
+    assert ret == 1
+
+    out, _ = capfd.readouterr()
+    assert 'test output marker' in out
+    assert '-> found failing test!' in out

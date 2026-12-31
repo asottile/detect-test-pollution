@@ -73,11 +73,10 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(CollectResults(results_filename))
 
 
-def _run_pytest(*args: str) -> None:
-    # XXX: this is potentially difficult to debug? maybe --verbose?
+def _run_pytest(*args: str, verbose: bool = False) -> None:
     subprocess.check_call(
         (sys.executable, '-mpytest', *PYTEST_OPTIONS, *args),
-        stdout=subprocess.DEVNULL,
+        stdout=None if verbose else subprocess.DEVNULL,
     )
 
 
@@ -86,7 +85,7 @@ def _parse_testids_file(filename: str) -> list[str]:
         return [line for line in f.read().splitlines() if line]
 
 
-def _discover_tests(path: str) -> list[str]:
+def _discover_tests(path: str, *, verbose: bool = False) -> list[str]:
     with tempfile.TemporaryDirectory() as tmpdir:
         testids_filename = os.path.join(tmpdir, 'testids.txt')
         _run_pytest(
@@ -94,6 +93,7 @@ def _discover_tests(path: str) -> list[str]:
             # use `=` to avoid pytest's basedir detection
             f'{TESTIDS_OUTPUT_OPTION}={testids_filename}',
             '--collect-only',
+            verbose=verbose,
         )
 
         return _parse_testids_file(testids_filename)
@@ -107,7 +107,13 @@ def _common_testpath(testids: list[str]) -> str:
         return os.path.commonpath(paths) or '.'
 
 
-def _passed_with_testlist(path: str, test: str, testids: list[str]) -> bool:
+def _passed_with_testlist(
+        path: str,
+        test: str,
+        testids: list[str],
+        *,
+        verbose: bool = False,
+) -> bool:
     with tempfile.TemporaryDirectory() as tmpdir:
         testids_filename = os.path.join(tmpdir, 'testids.txt')
         with open(testids_filename, 'w') as f:
@@ -123,6 +129,7 @@ def _passed_with_testlist(path: str, test: str, testids: list[str]) -> bool:
                 # use `=` to avoid pytest's basedir detection
                 f'{TESTIDS_INPUT_OPTION}={testids_filename}',
                 f'{RESULTS_OUTPUT_OPTION}={results_json}',
+                verbose=verbose,
             )
 
         with open(results_json) as f:
@@ -151,6 +158,8 @@ def _fuzz(
         testids: list[str],
         cmd_tests: str | None,
         cmd_testids_filename: str | None,
+        *,
+        verbose: bool = False,
 ) -> int:
     # make shuffling "deterministic"
     r = random.Random()
@@ -177,6 +186,7 @@ def _fuzz(
                     # use `=` to avoid pytest's basedir detection
                     f'{TESTIDS_INPUT_OPTION}={testids_filename}',
                     f'{RESULTS_OUTPUT_OPTION}={results_json}',
+                    verbose=verbose,
                 )
             except subprocess.CalledProcessError:
                 print('-> found failing test!')
@@ -195,14 +205,20 @@ def _fuzz(
             return 1
 
 
-def _bisect(testpath: str, failing_test: str, testids: list[str]) -> int:
+def _bisect(
+        testpath: str,
+        failing_test: str,
+        testids: list[str],
+        *,
+        verbose: bool = False,
+) -> int:
     if failing_test not in testids:
         print('-> failing test was not part of discovered tests!')
         return 1
 
     # step 2: make sure the failing test passes on its own
     print('ensuring test passes by itself...')
-    if _passed_with_testlist(testpath, failing_test, []):
+    if _passed_with_testlist(testpath, failing_test, [], verbose=verbose):
         print('-> OK!')
     else:
         print('-> test failed! (output printed above)')
@@ -213,7 +229,7 @@ def _bisect(testpath: str, failing_test: str, testids: list[str]) -> int:
 
     # step 3: ensure test fails
     print('ensuring test fails with test group...')
-    if _passed_with_testlist(testpath, failing_test, testids):
+    if _passed_with_testlist(testpath, failing_test, testids, verbose=verbose):
         print('-> expected failure -- but it passed?')
         return 1
     else:
@@ -232,14 +248,19 @@ def _bisect(testpath: str, failing_test: str, testids: list[str]) -> int:
         part1 = testids[:pivot]
         part2 = testids[pivot:]
 
-        if _passed_with_testlist(testpath, failing_test, part1):
+        if _passed_with_testlist(
+                testpath,
+                failing_test,
+                part1,
+                verbose=verbose,
+        ):
             testids = part2
         else:
             testids = part1
 
     # step 5: make sure it still fails
     print('double checking we found it...')
-    if _passed_with_testlist(testpath, failing_test, testids):
+    if _passed_with_testlist(testpath, failing_test, testids, verbose=verbose):
         raise AssertionError('unreachable? unexpected pass? report a bug?')
     else:
         print(f'-> the polluting test is: {testids[0]}')
@@ -272,6 +293,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         '--testids-file',
         help='optional pre-discovered test ids (one per line)',
     )
+    parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='do not suppress output from the test runner',
+    )
     args = parser.parse_args(argv)
 
     # step 1: discover all the tests
@@ -280,15 +306,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         testids = _parse_testids_file(args.testids_file)
         print(f'-> pre-discovered {len(testids)} tests!')
     else:
-        testids = _discover_tests(args.tests)
+        testids = _discover_tests(args.tests, verbose=args.verbose)
         print(f'-> discovered {len(testids)} tests!')
 
     testpath = _common_testpath(testids)
 
     if args.fuzz:
-        return _fuzz(testpath, testids, args.tests, args.testids_file)
+        return _fuzz(
+            testpath,
+            testids,
+            args.tests,
+            args.testids_file,
+            verbose=args.verbose,
+        )
     else:
-        return _bisect(testpath, args.failing_test, testids)
+        return _bisect(
+            testpath,
+            args.failing_test,
+            testids,
+            verbose=args.verbose,
+        )
 
 
 if __name__ == '__main__':

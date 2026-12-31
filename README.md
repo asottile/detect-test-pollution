@@ -146,6 +146,20 @@ double checking we found it...
 
 [bug in pytest]: https://github.com/pytest-dev/pytest/issues/9708
 
+## verbose output
+
+by default the output of the test runner is suppressed.  pass `--verbose` to
+show it while `detect-test-pollution` is running:
+
+```bash
+detect-test-pollution \
+    --verbose \
+    --failing-test test.py::test_id_here \
+    --tests ./tests
+```
+
+this can help diagnose failures during discovery, bisection, and fuzzing.
+
 ## fuzzing
 
 `detect-test-pollution` can also be used to "fuzz" out failing tests.
